@@ -12,6 +12,7 @@ import android.opengl.GLES20
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -196,6 +197,11 @@ class CameraGlPipeline(
             GLES20.glAttachShader(it, vs)
             GLES20.glAttachShader(it, fs)
             GLES20.glLinkProgram(it)
+            val linkStatus = IntArray(1)
+            GLES20.glGetProgramiv(it, GLES20.GL_LINK_STATUS, linkStatus, 0)
+            if (linkStatus[0] == 0) {
+                Log.e("CinemaVoiceGL", "Program link error: ${GLES20.glGetProgramInfoLog(it)}")
+            }
         }
 
         aPositionLoc = GLES20.glGetAttribLocation(program, "aPosition")
@@ -284,6 +290,11 @@ class CameraGlPipeline(
         val shader = GLES20.glCreateShader(type)
         GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            Log.e("CinemaVoiceGL", "Shader compile error: ${GLES20.glGetShaderInfoLog(shader)}")
+        }
         return shader
     }
 }

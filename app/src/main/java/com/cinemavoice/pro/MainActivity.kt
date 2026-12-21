@@ -3,6 +3,7 @@ package com.cinemavoice.pro
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -44,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var recordingStartMs = 0L
     private var audioOnlyRecording = false
+    private var pendingSurfaceTexture: SurfaceTexture? = null
 
     private var dspConfig = AudioDspConfig()
 
@@ -79,7 +81,11 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
 
-        cameraController = Camera2Controller(this)
+        cameraController = Camera2Controller(this) { msg ->
+            runOnUiThread {
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        }
         recorder = VideoAudioRecorder(this)
 
         audioEngine = ProAudioEngine { rms, gateClosed ->
@@ -99,9 +105,8 @@ class MainActivity : AppCompatActivity() {
 
         glPipeline = CameraGlPipeline { surfaceTexture ->
             runOnUiThread {
-                if (hasPermissions()) {
-                    cameraController.openCamera(surfaceTexture, glPipeline.isFrontCamera)
-                }
+                pendingSurfaceTexture = surfaceTexture
+                openCameraIfReady()
             }
         }
 
@@ -142,6 +147,7 @@ class MainActivity : AppCompatActivity() {
 
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
         val title = TextView(this).apply {
@@ -562,6 +568,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 1001 && hasPermissions()) {
             audioEngine.start()
+            openCameraIfReady()
         } else {
             Toast.makeText(this, "يجب منح صلاحية الكاميرا والمايك", Toast.LENGTH_LONG).show()
         }
@@ -580,10 +587,18 @@ class MainActivity : AppCompatActivity() {
         cameraController.closeCamera()
     }
 
+    private fun openCameraIfReady() {
+        val st = pendingSurfaceTexture ?: return
+        if (hasPermissions() && !cameraController.isOpen) {
+            cameraController.openCamera(st, glPipeline.isFrontCamera)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (hasPermissions()) {
             audioEngine.start()
+            openCameraIfReady()
         }
     }
 

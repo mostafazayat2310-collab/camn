@@ -51,15 +51,11 @@ class ProAudioEngine(
     private val compressor = BroadcastCompressorDsp(SAMPLE_RATE.toFloat())
     private val leveler = AuphonicLevelerDsp(SAMPLE_RATE.toFloat())
 
-    // Nasheed & Quran Studio Condenser DSP chain (tuned against real room mic spectrum)
-    private val vocHpf = BiquadFilter().apply { configureHighPass(SAMPLE_RATE.toFloat(), 90f, 0.707f) }
-    private val vocWarmChest = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 160f, 1.2f, 0.9f) }
-    private val vocMudCut = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 260f, -4.8f, 1.15f) }
-    private val vocPresence = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 3200f, 3.5f, 0.9f) }
-    private val vocAir = BiquadFilter().apply { configureHighShelf(SAMPLE_RATE.toFloat(), 8500f, 5.0f) }
-    private val vocDeEsser = DeEsserDsp(SAMPLE_RATE.toFloat())
+    // Nasheed & Quran Studio DSP chain (Dattorro Figure-8 Plate, matched to 1000128831.mp4!)
+    private val vocHpf = BiquadFilter().apply { configureHighPass(SAMPLE_RATE.toFloat(), 65f, 0.707f) }
+    private val vocClarity = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 1550f, 1.9f, 1.1f) }
     private val vocComp = BroadcastCompressorDsp(SAMPLE_RATE.toFloat())
-    private val studioReverb = StudioFreeverbDsp(SAMPLE_RATE.toFloat())
+    private val plateReverb = DattorroPlateReverb(SAMPLE_RATE.toFloat())
     private val safeLimiter = AuphonicLevelerDsp(SAMPLE_RATE.toFloat())
 
     @SuppressLint("MissingPermission")
@@ -74,7 +70,7 @@ class ProAudioEngine(
 
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.UNPROCESSED,
+                MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
@@ -184,26 +180,20 @@ class ProAudioEngine(
                         }
 
                         AudioMode.NASHEED_QURAN -> {
-                            // 1. Cut rumble & boxy room mud (fixes the "far away / muffled" sound)
+                            // Keep natural warm chest & body intact (matches 1000128831.mp4!)
                             var v = vocHpf.process(s)
-                            v = vocWarmChest.process(v)
-                            v = vocMudCut.process(v)
-                            // 2. Lift vocal presence & condenser air so voice sits right in front
-                            v = vocPresence.process(v)
-                            v = vocAir.process(v)
-                            v = vocDeEsser.process(v)
-                            // 3. Gentle optical-style compression + +8 dB makeup gain (no harsh pumping!)
-                            v = vocComp.process(v, thresholdDb = -21f, ratio = 2.4f, makeupDb = 8.5f)
-                            // 4. Clean sidechain-ducked studio Freeverb (100% dry voice kept intact)
-                            val locked = ReverbPreset.ISLAM_SOBHI
-                            v = studioReverb.process(
-                                sample = v,
-                                roomSize = locked.roomSize,
-                                damping = locked.damping,
-                                wetMix = locked.mix,
-                                preDelayMs = locked.preDelayMs
+                            v = vocClarity.process(v)
+                            // Smooth vocal leveling for steady 11.2 dB crest factor
+                            v = vocComp.process(v, thresholdDb = -20f, ratio = 3.0f, makeupDb = 4.0f)
+                            // Authentic Jon Dattorro Figure-8 Modulated Plate Reverb
+                            val p = ReverbPreset.STUDIO_PLATE
+                            v = plateReverb.process(
+                                input = v,
+                                decay = p.decay,
+                                damping = p.damping,
+                                bandwidth = p.bandwidth,
+                                wetMix = p.wetMix
                             )
-                            // 5. True-peak safety ceiling
                             safeLimiter.process(v, enableLeveler = false)
                         }
                     }

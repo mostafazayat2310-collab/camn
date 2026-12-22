@@ -303,34 +303,38 @@ class StudioFreeverbDsp(sampleRate: Float) {
         }
     }
 
+    // Dense 8-comb + 4-allpass Schroeder plate/hall tank
     private val combs = intArrayOf(1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617)
         .map { CombFilter((it * scale).toInt()) }
-
     private val allpasses = intArrayOf(556, 441, 341, 225)
         .map { AllpassFilter((it * scale).toInt()) }
 
-    // Pre-delay line keeps every letter crisp before the reverb tail starts
-    private val preDelayMax = (sampleRate * 0.120f).toInt()
-    private val preDelayBuf = FloatArray(max(preDelayMax, 1))
-    private var preDelayIdx = 0
+    // 5 lush decaying studio early/mid reflection taps (55, 135, 260, 420, 680 ms)
+    // Gives the unmistakable rich Islam Sobhi vocal depth & warmth!
+    private val maxTapLen = (sampleRate * 0.720f).toInt()
+    private val tapBuf = FloatArray(max(maxTapLen, 1))
+    private var tapIdx = 0
+    private val tapDelays = intArrayOf(
+        (sampleRate * 0.055f).toInt(),
+        (sampleRate * 0.135f).toInt(),
+        (sampleRate * 0.260f).toInt(),
+        (sampleRate * 0.420f).toInt(),
+        (sampleRate * 0.680f).toInt()
+    )
+    private val tapGains = floatArrayOf(0.32f, 0.24f, 0.18f, 0.12f, 0.08f)
 
-    // Subtle 185ms studio echo tap (signature Islam Sobhi vocal depth)
-    private val echoLen = (sampleRate * 0.185f).toInt()
-    private val echoBuf = FloatArray(max(echoLen, 1))
-    private var echoIdx = 0
-
-    // Abbey Road reverb EQ: zero muddy bass, silky smooth high end
+    // Clean warm reverb return EQ (removes sub-rumble while keeping lush warmth & air)
     private val wetHighPass = BiquadFilter().apply {
-        configureHighPass(sampleRate, 340f, 0.707f)
+        configureHighPass(sampleRate, 200f, 0.707f)
     }
     private val wetLowPass = BiquadFilter().apply {
-        configureHighShelf(sampleRate, 6200f, -3.0f)
+        configureHighShelf(sampleRate, 6800f, -2.5f)
     }
 
-    // Sidechain ducking keeps dry voice dead-center upfront while tail blooms in pauses
+    // Gentle sidechain breathing (0.78..1.0) so reverb stays AUDIBLE even while reciting!
     private var dryEnv = 0f
-    private val duckAttack = exp(-1f / (0.008f * sampleRate))
-    private val duckRelease = exp(-1f / (0.240f * sampleRate))
+    private val duckAttack = exp(-1f / (0.012f * sampleRate))
+    private val duckRelease = exp(-1f / (0.280f * sampleRate))
 
     fun process(sample: Float, roomSize: Float, damping: Float, wetMix: Float, preDelayMs: Float): Float {
         if (wetMix <= 0.001f) return sample
@@ -341,24 +345,22 @@ class StudioFreeverbDsp(sampleRate: Float) {
         } else {
             duckRelease * dryEnv + (1f - duckRelease) * absDry
         }
-        val duckFactor = (1f - (dryEnv * 2.1f)).coerceIn(0.46f, 1.0f)
+        val duckFactor = (1f - (dryEnv * 0.65f)).coerceIn(0.76f, 1.0f)
 
-        // Subtle clean echo feed (-19 dB) into reverb only (never muddies dry speech)
-        val echoTap = echoBuf[echoIdx]
-        echoBuf[echoIdx] = sample + echoTap * 0.24f
-        echoIdx = (echoIdx + 1) % echoBuf.size
+        // Multi-tap studio hall reflections
+        var tapsSum = 0f
+        for (i in tapDelays.indices) {
+            val rIdx = (tapIdx - tapDelays[i] + tapBuf.size) % tapBuf.size
+            tapsSum += tapBuf[rIdx] * tapGains[i]
+        }
+        tapBuf[tapIdx] = (sample + tapsSum * 0.22f).coerceIn(-1.2f, 1.2f)
+        tapIdx = (tapIdx + 1) % tapBuf.size
 
-        val delaySamples = ((preDelayMs * 0.001f) * (preDelayMax / 0.120f))
-            .toInt().coerceIn(1, preDelayBuf.size - 1)
-        val readIdx = (preDelayIdx - delaySamples + preDelayBuf.size) % preDelayBuf.size
-        val delayed = preDelayBuf[readIdx]
-        preDelayBuf[preDelayIdx] = sample + echoTap * 0.14f
-        preDelayIdx = (preDelayIdx + 1) % preDelayBuf.size
+        // Feed voice + early reflections into lush Freeverb tank
+        val feedback = (0.72f + roomSize * 0.22f).coerceIn(0.72f, 0.93f)
+        val damp = damping.coerceIn(0.28f, 0.65f)
+        val inScaled = (sample + tapsSum * 0.35f) * 0.028f
 
-        val feedback = (0.64f + roomSize * 0.25f).coerceIn(0.64f, 0.89f)
-        val damp = damping.coerceIn(0.25f, 0.72f)
-
-        val inScaled = delayed * 0.024f
         var acc = 0f
         for (comb in combs) {
             acc += comb.process(inScaled, feedback, damp)
@@ -367,9 +369,11 @@ class StudioFreeverbDsp(sampleRate: Float) {
         for (ap in allpasses) {
             diff = ap.process(diff)
         }
-        val cleanWet = wetLowPass.process(wetHighPass.process(diff)).coerceIn(-1.0f, 1.0f)
 
-        // 100% upfront dry voice + silky sidechain-ducked studio reverb + subtle 185ms echo depth
-        return sample + cleanWet * (wetMix * 1.48f * duckFactor) + (echoTap * 0.065f * duckFactor)
+        val hallWet = wetLowPass.process(wetHighPass.process(diff)).coerceIn(-1.2f, 1.2f)
+        val totalWet = (tapsSum * 0.52f + hallWet * (wetMix * 2.15f)) * duckFactor
+
+        // 100% upfront dry voice + lush rich studio Islam Sobhi hall tail
+        return sample + totalWet
     }
 }

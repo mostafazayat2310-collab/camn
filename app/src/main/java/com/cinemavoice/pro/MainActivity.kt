@@ -62,7 +62,6 @@ class MainActivity : AppCompatActivity() {
 
     private val modeChips = mutableMapOf<AudioMode, TextView>()
     private val filterChips = mutableMapOf<CinematicFilter, TextView>()
-    private val presetChips = mutableMapOf<ReverbPreset, TextView>()
 
     private val timerRunnable = object : Runnable {
         override fun run() {
@@ -345,7 +344,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         val lockedText = TextView(this).apply {
-            text = "إعداد إسلام صبحي الجاهز — صوت استوديو نقي + ريفيرب ثابت بدون تعديل"
+            text = "محرك Dattorro Plate الاحترافي — مضبوط على بصمة صوتك بدون تعديل"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#6EE7B7"))
@@ -473,14 +472,6 @@ class MainActivity : AppCompatActivity() {
         filterChips.forEach { (filter, view) ->
             val active = filter == selected
             view.background = roundedBg(if (active) "#D97706" else "#33FFFFFF", 16)
-            view.setTextColor(Color.WHITE)
-        }
-    }
-
-    private fun updatePresetSelection(selected: ReverbPreset) {
-        presetChips.forEach { (preset, view) ->
-            val active = preset == selected
-            view.background = roundedBg(if (active) "#059669" else "#33FFFFFF", 16)
             view.setTextColor(Color.WHITE)
         }
     }

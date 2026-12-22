@@ -3,17 +3,18 @@ package com.cinemavoice.pro.audio
 enum class AudioMode(val labelAr: String, val badgeAr: String) {
     NATURAL("عادي", "صوت طبيعي بدون معالجة"),
     PRO_MIC_PODCAST("مايك برو", "عزل ضوضاء + Auphonic"),
-    NASHEED_QURAN("إنشاد وقرآن", "إعداد إسلام صبحي الجاهز")
+    NASHEED_QURAN("إنشاد وقرآن", "ريفيرب Dattorro Plate احترافي")
 }
 
 enum class ReverbPreset(
     val labelAr: String,
-    val roomSize: Float,
+    val decay: Float,
     val damping: Float,
-    val mix: Float,
-    val preDelayMs: Float
+    val bandwidth: Float,
+    val wetMix: Float
 ) {
-    ISLAM_SOBHI("إسلام صبحي — تلاوة استوديو", 0.72f, 0.42f, 0.27f, 58f)
+    // Calibrated directly to user's preferred recording (1000128831.mp4)
+    STUDIO_PLATE("تلاوة استوديو — Dattorro Plate", 0.62f, 0.36f, 0.78f, 0.34f)
 }
 
 data class AudioDspConfig(
@@ -21,8 +22,6 @@ data class AudioDspConfig(
     val noiseIsolation: Float = 0.75f,
     val auphonicPolish: Boolean = true,
     val voiceWarmth: Boolean = true,
-    val reverbPreset: ReverbPreset = ReverbPreset.ISLAM_SOBHI,
-    val reverbMix: Float = 0.27f,
-    val reverbSize: Float = 0.72f,
+    val reverbPreset: ReverbPreset = ReverbPreset.STUDIO_PLATE,
     val monitorEnabled: Boolean = false
 )

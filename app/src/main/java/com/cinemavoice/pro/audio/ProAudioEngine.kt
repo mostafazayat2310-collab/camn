@@ -9,16 +9,13 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
-import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
  * Captures 48kHz PCM audio, applies real-time DSP according to the selected AudioMode:
  * - NATURAL: clean bypass with safety peak limiter
  * - PRO_MIC_PODCAST: HPF + Adaptive Noise Isolation + Voice EQ + De-Esser + Broadcast Compressor + Auphonic Leveler
- * - NASHEED_QURAN: Gentle HPF + Warm Vocal EQ + Studio Freeverb + gentle peak limiter (no pumping!)
- *
- * Delivers processed PCM buffers to the MediaCodec AAC encoder and optional headphone monitor.
+ * - NASHEED_QURAN: Studio Condenser EQ (mud cut + presence + silky air) + Makeup Gain + Gentle Compression + Sidechain-Ducked Freeverb
  */
 class ProAudioEngine(
     private val onAudioLevel: (rms: Float, gateClosed: Boolean) -> Unit
@@ -45,20 +42,23 @@ class ProAudioEngine(
 
     // Podcast DSP chain
     private val podHpf = BiquadFilter().apply { configureHighPass(SAMPLE_RATE.toFloat(), 82f) }
-    private val podMudCut = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 240f, -3.2f, 1.3f) }
+    private val podMudCut = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 240f, -3.5f, 1.3f) }
     private val podPresence = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 3100f, 3.8f, 1.0f) }
-    private val podAir = BiquadFilter().apply { configureHighShelf(SAMPLE_RATE.toFloat(), 10500f, 2.5f) }
-    private val podWarmth = BiquadFilter().apply { configureLowShelf(SAMPLE_RATE.toFloat(), 145f, 2.2f) }
+    private val podAir = BiquadFilter().apply { configureHighShelf(SAMPLE_RATE.toFloat(), 10500f, 2.8f) }
+    private val podWarmth = BiquadFilter().apply { configureLowShelf(SAMPLE_RATE.toFloat(), 145f, 2.0f) }
     private val noiseSuppressor = NoiseSuppressorDsp(SAMPLE_RATE.toFloat())
     private val deEsser = DeEsserDsp(SAMPLE_RATE.toFloat())
     private val compressor = BroadcastCompressorDsp(SAMPLE_RATE.toFloat())
     private val leveler = AuphonicLevelerDsp(SAMPLE_RATE.toFloat())
 
-    // Nasheed & Quran DSP chain
-    private val vocHpf = BiquadFilter().apply { configureHighPass(SAMPLE_RATE.toFloat(), 65f) }
-    private val vocWarmth = BiquadFilter().apply { configureLowShelf(SAMPLE_RATE.toFloat(), 175f, 2.6f) }
-    private val vocSilk = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 3800f, 2.2f, 0.9f) }
-    private val vocAir = BiquadFilter().apply { configureHighShelf(SAMPLE_RATE.toFloat(), 9000f, 1.8f) }
+    // Nasheed & Quran Studio Condenser DSP chain (tuned against real room mic spectrum)
+    private val vocHpf = BiquadFilter().apply { configureHighPass(SAMPLE_RATE.toFloat(), 90f, 0.707f) }
+    private val vocWarmChest = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 160f, 1.2f, 0.9f) }
+    private val vocMudCut = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 260f, -4.8f, 1.15f) }
+    private val vocPresence = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 3200f, 3.5f, 0.9f) }
+    private val vocAir = BiquadFilter().apply { configureHighShelf(SAMPLE_RATE.toFloat(), 8500f, 5.0f) }
+    private val vocDeEsser = DeEsserDsp(SAMPLE_RATE.toFloat())
+    private val vocComp = BroadcastCompressorDsp(SAMPLE_RATE.toFloat())
     private val studioReverb = StudioFreeverbDsp(SAMPLE_RATE.toFloat())
     private val safeLimiter = AuphonicLevelerDsp(SAMPLE_RATE.toFloat())
 
@@ -95,7 +95,6 @@ class ProAudioEngine(
             return
         }
 
-        // Attach hardware noise suppressor / AEC when supported for Pro Mic boost
         try {
             if (NoiseSuppressor.isAvailable()) {
                 hwNs = NoiseSuppressor.create(record.audioSessionId)?.apply {
@@ -108,7 +107,6 @@ class ProAudioEngine(
                 }
             }
         } catch (_: Exception) {
-            // Optional hardware effects
         }
 
         val trackMin = AudioTrack.getMinBufferSize(
@@ -186,18 +184,26 @@ class ProAudioEngine(
                         }
 
                         AudioMode.NASHEED_QURAN -> {
+                            // 1. Cut rumble & boxy room mud (fixes the "far away / muffled" sound)
                             var v = vocHpf.process(s)
-                            v = noiseSuppressor.process(v, 0.08f)
-                            v = vocWarmth.process(v)
-                            v = vocSilk.process(v)
+                            v = vocWarmChest.process(v)
+                            v = vocMudCut.process(v)
+                            // 2. Lift vocal presence & condenser air so voice sits right in front
+                            v = vocPresence.process(v)
                             v = vocAir.process(v)
+                            v = vocDeEsser.process(v)
+                            // 3. Gentle optical-style compression + +8 dB makeup gain (no harsh pumping!)
+                            v = vocComp.process(v, thresholdDb = -21f, ratio = 2.4f, makeupDb = 8.5f)
+                            // 4. Clean sidechain-ducked studio Freeverb (100% dry voice kept intact)
+                            val locked = ReverbPreset.ISLAM_SOBHI
                             v = studioReverb.process(
                                 sample = v,
-                                roomSize = cfg.reverbSize,
-                                damping = cfg.reverbPreset.damping,
-                                wetMix = cfg.reverbMix,
-                                preDelayMs = cfg.reverbPreset.preDelayMs
+                                roomSize = locked.roomSize,
+                                damping = locked.damping,
+                                wetMix = locked.mix,
+                                preDelayMs = locked.preDelayMs
                             )
+                            // 5. True-peak safety ceiling
                             safeLimiter.process(v, enableLeveler = false)
                         }
                     }

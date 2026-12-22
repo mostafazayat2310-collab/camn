@@ -309,31 +309,56 @@ class StudioFreeverbDsp(sampleRate: Float) {
     private val allpasses = intArrayOf(556, 441, 341, 225)
         .map { AllpassFilter((it * scale).toInt()) }
 
-    private val preDelayMax = (sampleRate * 0.100f).toInt()
+    // Pre-delay line keeps every letter crisp before the reverb tail starts
+    private val preDelayMax = (sampleRate * 0.120f).toInt()
     private val preDelayBuf = FloatArray(max(preDelayMax, 1))
     private var preDelayIdx = 0
 
+    // Subtle 185ms studio echo tap (signature Islam Sobhi vocal depth)
+    private val echoLen = (sampleRate * 0.185f).toInt()
+    private val echoBuf = FloatArray(max(echoLen, 1))
+    private var echoIdx = 0
+
+    // Abbey Road reverb EQ: zero muddy bass, silky smooth high end
     private val wetHighPass = BiquadFilter().apply {
-        configureHighPass(sampleRate, 180f, 0.707f)
+        configureHighPass(sampleRate, 340f, 0.707f)
     }
     private val wetLowPass = BiquadFilter().apply {
-        configureHighShelf(sampleRate, 4800f, -5.0f)
+        configureHighShelf(sampleRate, 6200f, -3.0f)
     }
+
+    // Sidechain ducking keeps dry voice dead-center upfront while tail blooms in pauses
+    private var dryEnv = 0f
+    private val duckAttack = exp(-1f / (0.008f * sampleRate))
+    private val duckRelease = exp(-1f / (0.240f * sampleRate))
 
     fun process(sample: Float, roomSize: Float, damping: Float, wetMix: Float, preDelayMs: Float): Float {
         if (wetMix <= 0.001f) return sample
 
-        val delaySamples = ((preDelayMs * 0.001f) * (preDelayMax / 0.100f))
+        val absDry = abs(sample)
+        dryEnv = if (absDry > dryEnv) {
+            duckAttack * dryEnv + (1f - duckAttack) * absDry
+        } else {
+            duckRelease * dryEnv + (1f - duckRelease) * absDry
+        }
+        val duckFactor = (1f - (dryEnv * 2.1f)).coerceIn(0.46f, 1.0f)
+
+        // Subtle clean echo feed (-19 dB) into reverb only (never muddies dry speech)
+        val echoTap = echoBuf[echoIdx]
+        echoBuf[echoIdx] = sample + echoTap * 0.24f
+        echoIdx = (echoIdx + 1) % echoBuf.size
+
+        val delaySamples = ((preDelayMs * 0.001f) * (preDelayMax / 0.120f))
             .toInt().coerceIn(1, preDelayBuf.size - 1)
         val readIdx = (preDelayIdx - delaySamples + preDelayBuf.size) % preDelayBuf.size
         val delayed = preDelayBuf[readIdx]
-        preDelayBuf[preDelayIdx] = sample
+        preDelayBuf[preDelayIdx] = sample + echoTap * 0.14f
         preDelayIdx = (preDelayIdx + 1) % preDelayBuf.size
 
-        val feedback = (0.68f + roomSize * 0.28f).coerceIn(0.68f, 0.96f)
-        val damp = damping.coerceIn(0.15f, 0.80f)
+        val feedback = (0.64f + roomSize * 0.25f).coerceIn(0.64f, 0.89f)
+        val damp = damping.coerceIn(0.25f, 0.72f)
 
-        val inScaled = delayed * 0.035f
+        val inScaled = delayed * 0.024f
         var acc = 0f
         for (comb in combs) {
             acc += comb.process(inScaled, feedback, damp)
@@ -342,9 +367,9 @@ class StudioFreeverbDsp(sampleRate: Float) {
         for (ap in allpasses) {
             diff = ap.process(diff)
         }
-        val cleanWet = wetLowPass.process(wetHighPass.process(diff))
-        val wetClamped = cleanWet.coerceIn(-1.35f, 1.35f)
-        val dryGain = 1f - wetMix * 0.22f
-        return sample * dryGain + wetClamped * (wetMix * 2.20f)
+        val cleanWet = wetLowPass.process(wetHighPass.process(diff)).coerceIn(-1.0f, 1.0f)
+
+        // 100% upfront dry voice + silky sidechain-ducked studio reverb + subtle 185ms echo depth
+        return sample + cleanWet * (wetMix * 1.48f * duckFactor) + (echoTap * 0.065f * duckFactor)
     }
 }

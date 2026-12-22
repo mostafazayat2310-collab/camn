@@ -336,83 +336,23 @@ class MainActivity : AppCompatActivity() {
         proMicPanel.addView(auphonicSwitch)
         bottomDeck.addView(proMicPanel)
 
-        // Context-Sensitive Nasheed & Quran Reverb Panel
+        // Clean Locked Studio Panel (Zero tweaking — Islam Sobhi signature preset)
         nasheedPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg("#26FFFFFF", 14)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg("#26059669", 14)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             visibility = View.GONE
         }
-        val presetScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        ReverbPreset.values().forEach { preset ->
-            val chip = createChip(preset.labelAr) {
-                dspConfig = dspConfig.copy(
-                    reverbPreset = preset,
-                    reverbMix = preset.mix,
-                    reverbSize = preset.roomSize
-                )
-                audioEngine.config = dspConfig
-                updatePresetSelection(preset)
-            }
-            presetChips[preset] = chip
-            presetRow.addView(chip)
-            presetRow.addView(spaceW(6))
-        }
-        presetScroll.addView(presetRow)
-        nasheedPanel.addView(presetScroll)
-
-        val revMixRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, 0)
-        }
-        revMixRow.addView(TextView(this).apply {
-            text = "قوة الريفيرب"
+        val lockedText = TextView(this).apply {
+            text = "إعداد إسلام صبحي الجاهز — صوت استوديو نقي + ريفيرب ثابت بدون تعديل"
             textSize = 12f
-            setTextColor(Color.WHITE)
-        })
-        revMixRow.addView(SeekBar(this).apply {
-            max = 100
-            progress = 30
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) }
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    dspConfig = dspConfig.copy(reverbMix = (p / 100f) * 0.75f)
-                    audioEngine.config = dspConfig
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        })
-        nasheedPanel.addView(revMixRow)
-
-        val revSizeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, 0)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#6EE7B7"))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, -2)
         }
-        revSizeRow.addView(TextView(this).apply {
-            text = "حجم المكان"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-        })
-        revSizeRow.addView(SeekBar(this).apply {
-            max = 100
-            progress = 68
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) }
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    dspConfig = dspConfig.copy(reverbSize = 0.25f + (p / 100f) * 0.70f)
-                    audioEngine.config = dspConfig
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        })
-        nasheedPanel.addView(revSizeRow)
+        nasheedPanel.addView(lockedText)
         bottomDeck.addView(nasheedPanel)
 
         bottomDeck.addView(spaceH(10))
@@ -475,8 +415,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
 
         updateModeSelection(dspConfig.mode)
-        updateFilterSelection(CinematicFilter.ORIGINAL)
-        updatePresetSelection(dspConfig.reverbPreset)
+        updateFilterSelection(CinematicFilter.IPHONE_PRO)
     }
 
     private fun toggleRecording() {

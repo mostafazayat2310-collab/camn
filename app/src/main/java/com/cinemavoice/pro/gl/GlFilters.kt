@@ -1,13 +1,13 @@
 package com.cinemavoice.pro.gl
 
 enum class CinematicFilter(val id: Int, val labelAr: String) {
-    ORIGINAL(0, "أصلي"),
-    TEAL_ORANGE(1, "تيل وأورنج"),
-    KODAK_WARM(2, "كوداك 2383"),
-    MATTE_FILM(3, "مات فيلم"),
-    GOLDEN_HOUR(4, "الساعة الذهبية"),
-    NOIR_BW(5, "نوار B&W"),
-    CRISP_PUNCH(6, "واضح وحاد")
+    IPHONE_PRO(0, "آيفون 16 برو"),
+    IPHONE_PORTRAIT(1, "آيفون بورتريه"),
+    IPHONE_WARM(2, "آيفون دافئ"),
+    IPHONE_COOL(3, "آيفون نقي بارد"),
+    IPHONE_CINEMA(4, "سينما آيفون"),
+    SILVER_NOIR(5, "أبيض وأسود برو"),
+    ORIGINAL(6, "أصلي")
 }
 
 object GlFilters {
@@ -19,8 +19,6 @@ object GlFilters {
         uniform vec2 uCropScale;
         varying vec2 vTexCoord;
         void main() {
-            // Apply horizontal mirror in screen/clip space BEFORE uTexMatrix
-            // so front-camera mirroring is always left-right regardless of sensor rotation.
             vec4 pos = aPosition;
             pos.x = mix(pos.x, -pos.x, uMirrorX);
             pos.xy *= uCropScale;
@@ -40,84 +38,107 @@ object GlFilters {
 
         varying vec2 vTexCoord;
 
+        // Soft filmic tone curve inspired by Apple Smart HDR highlight roll-off
+        vec3 smartHdrCurve(vec3 x) {
+            return x * (1.0 + x * 0.14) / (1.0 + x * 0.22);
+        }
+
+        // Remove typical indoor yellow/green LED tint slightly for true Apple white balance
+        vec3 cleanIndoorWB(vec3 col, float amount) {
+            vec3 balanced = col * vec3(1.00 - 0.03 * amount, 1.00 - 0.025 * amount, 1.00 + 0.075 * amount);
+            return clamp(balanced, 0.0, 1.0);
+        }
+
+        // Gentle texture-preserving skin refinement (keeps real skin detail, avoids plastic look)
         vec3 skinBeauty(vec2 uv, vec3 baseColor, float strength) {
             if (strength <= 0.01) return baseColor;
 
-            // Edge-preserving bilateral-like 9-tap blur
-            vec3 sum = baseColor * 0.24;
-            float weightSum = 0.24;
+            vec3 sum = baseColor * 0.30;
+            float weightSum = 0.30;
 
             vec2 offsets[8];
-            offsets[0] = vec2(-2.2, 0.0);
-            offsets[1] = vec2(2.2, 0.0);
-            offsets[2] = vec2(0.0, -2.2);
-            offsets[3] = vec2(0.0, 2.2);
-            offsets[4] = vec2(-1.6, -1.6);
-            offsets[5] = vec2(1.6, -1.6);
-            offsets[6] = vec2(-1.6, 1.6);
-            offsets[7] = vec2(1.6, 1.6);
+            offsets[0] = vec2(-1.8, 0.0);
+            offsets[1] = vec2(1.8, 0.0);
+            offsets[2] = vec2(0.0, -1.8);
+            offsets[3] = vec2(0.0, 1.8);
+            offsets[4] = vec2(-1.3, -1.3);
+            offsets[5] = vec2(1.3, -1.3);
+            offsets[6] = vec2(-1.3, 1.3);
+            offsets[7] = vec2(1.3, 1.3);
 
             for (int i = 0; i < 8; i++) {
-                vec3 sampleCol = texture2D(uTexture, uv + offsets[i] * uTexelSize).rgb;
-                float diff = length(sampleCol - baseColor);
-                // Keep eyes, brows, hair, and sharp edges untouched
-                float w = exp(-(diff * diff) / 0.014) * 0.095;
-                sum += sampleCol * w;
+                vec3 sc = texture2D(uTexture, uv + offsets[i] * uTexelSize).rgb;
+                float diff = length(sc - baseColor);
+                float w = exp(-(diff * diff) / 0.010) * 0.0875;
+                sum += sc * w;
                 weightSum += w;
             }
             vec3 smoothed = sum / weightSum;
 
-            // Detect skin likelihood smoothly
-            float skinMask = smoothstep(0.08, 0.25, baseColor.r - baseColor.b) *
-                             smoothstep(0.02, 0.18, baseColor.r - baseColor.g);
-            float blendAmt = strength * mix(0.22, 0.85, skinMask);
+            float skinMask = smoothstep(0.07, 0.24, baseColor.r - baseColor.b) *
+                             smoothstep(0.015, 0.16, baseColor.r - baseColor.g);
+            float blendAmt = strength * mix(0.10, 0.62, skinMask);
 
             vec3 result = mix(baseColor, smoothed, blendAmt);
-
-            // Subtle natural brightness lift & warm healthy skin tone
-            vec3 lifted = pow(max(result, vec3(0.001)), vec3(1.0 - strength * 0.10));
-            lifted += vec3(0.018, 0.012, 0.004) * strength * skinMask;
+            // Very subtle luminous healthy glow without washing out contrast
+            vec3 lifted = pow(max(result, vec3(0.001)), vec3(1.0 - strength * 0.065));
             return clamp(lifted, 0.0, 1.0);
         }
 
-        vec3 applyCinematic(vec3 col, int filterId, vec2 uv) {
-            float luma = dot(col, vec3(0.299, 0.587, 0.114));
-            vec3 outCol = col;
+        vec3 applyVibrance(vec3 col, float amount) {
+            float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+            float mx = max(col.r, max(col.g, col.b));
+            float mn = min(col.r, min(col.g, col.b));
+            float sat = mx - mn;
+            float factor = 1.0 + amount * (1.0 - sat);
+            return clamp(mix(vec3(luma), col, factor), 0.0, 1.0);
+        }
 
-            if (filterId == 1) {
-                // Teal & Orange Hollywood Split-Toning
-                vec3 shadows = vec3(-0.04, 0.03, 0.09);
-                vec3 highlights = vec3(0.09, 0.03, -0.05);
-                outCol = col + mix(shadows, highlights, smoothstep(0.2, 0.8, luma));
-                outCol = mix(outCol, smoothstep(0.0, 1.0, outCol), 0.35);
-            } else if (filterId == 2) {
-                // Kodak 2383 Warm Film
-                outCol = vec3(col.r * 1.06 + 0.02, col.g * 1.02 + 0.01, col.b * 0.90 + 0.02);
-                outCol = mix(outCol, outCol * outCol * (3.0 - 2.0 * outCol), 0.28);
-            } else if (filterId == 3) {
-                // Matte Moody Film (lifted blacks)
-                outCol = col * 0.88 + 0.055;
-                outCol = mix(vec3(luma * 0.9 + 0.05), outCol, 0.82);
-            } else if (filterId == 4) {
-                // Golden Hour
-                outCol = col * vec3(1.10, 1.03, 0.88) + vec3(0.03, 0.015, -0.01);
-                outCol = pow(max(outCol, vec3(0.0)), vec3(0.95));
-            } else if (filterId == 5) {
-                // Noir B&W
-                float bw = smoothstep(0.04, 0.96, luma);
-                bw = pow(bw, 1.08);
-                outCol = vec3(bw);
-            } else if (filterId == 6) {
-                // Crisp Clean Punch
-                outCol = mix(vec3(luma), col, 1.24);
-                outCol = (outCol - 0.5) * 1.12 + 0.5;
+        vec3 applyIPhoneStyle(vec3 col, int filterId) {
+            if (filterId == 6) {
+                return col; // Original raw camera
             }
 
-            // Subtle clean vignette on non-original filters
-            if (filterId != 0) {
-                vec2 centered = uv - 0.5;
-                float vig = 1.0 - smoothstep(0.42, 0.92, dot(centered, centered) * 1.9);
-                outCol *= mix(0.84, 1.0, vig);
+            vec3 outCol = col;
+            if (filterId == 0) {
+                // iPhone 16 Pro Natural (clean WB, lifted shadows, Apple Smart HDR roll-off)
+                outCol = cleanIndoorWB(outCol, 0.85);
+                outCol = pow(max(outCol, vec3(0.0)), vec3(0.94));
+                outCol = smartHdrCurve(outCol);
+                outCol = mix(outCol, smoothstep(0.0, 1.0, outCol), 0.16);
+                outCol = applyVibrance(outCol, 0.14);
+            } else if (filterId == 1) {
+                // iPhone Bright Portrait (airy luminous skin, neutral crisp background)
+                outCol = cleanIndoorWB(outCol, 1.0);
+                outCol = pow(max(outCol, vec3(0.0)), vec3(0.89));
+                outCol = smartHdrCurve(outCol);
+                outCol = mix(outCol, smoothstep(0.0, 1.0, outCol), 0.12);
+                outCol = applyVibrance(outCol, 0.12);
+            } else if (filterId == 2) {
+                // iPhone Rich Warm (Apple Photographic Style: clean natural golden warmth)
+                outCol = cleanIndoorWB(outCol, 0.35);
+                outCol = outCol * vec3(1.045, 1.01, 0.945);
+                outCol = smartHdrCurve(outCol);
+                outCol = mix(outCol, smoothstep(0.0, 1.0, outCol), 0.22);
+                outCol = applyVibrance(outCol, 0.16);
+            } else if (filterId == 3) {
+                // iPhone Cool Crisp (kills all indoor yellow light, ultra clean studio tone)
+                outCol = cleanIndoorWB(outCol, 1.35);
+                outCol = pow(max(outCol, vec3(0.0)), vec3(0.95));
+                outCol = mix(outCol, smoothstep(0.0, 1.0, outCol), 0.20);
+                outCol = applyVibrance(outCol, 0.10);
+            } else if (filterId == 4) {
+                // iPhone Cinematic (clean filmic contrast without muddy orange/green tints)
+                outCol = cleanIndoorWB(outCol, 0.70);
+                outCol = outCol * 0.96 + 0.025;
+                outCol = mix(outCol, smoothstep(0.0, 1.0, outCol), 0.28);
+                outCol = applyVibrance(outCol, 0.08);
+            } else if (filterId == 5) {
+                // iPhone Silver Noir (clean Apple monochrome)
+                float luma = dot(outCol, vec3(0.299, 0.587, 0.114));
+                float bw = smoothstep(0.03, 0.97, luma);
+                bw = pow(bw, 1.02);
+                outCol = vec3(bw);
             }
 
             return clamp(outCol, 0.0, 1.0);
@@ -125,8 +146,8 @@ object GlFilters {
 
         void main() {
             vec3 base = texture2D(uTexture, vTexCoord).rgb;
-            vec3 beautified = skinBeauty(vTexCoord, base, uBeauty);
-            vec3 finalColor = applyCinematic(beautified, uFilter, vTexCoord);
+            vec3 refined = skinBeauty(vTexCoord, base, uBeauty);
+            vec3 finalColor = applyIPhoneStyle(refined, uFilter);
             gl_FragColor = vec4(finalColor, 1.0);
         }
     """

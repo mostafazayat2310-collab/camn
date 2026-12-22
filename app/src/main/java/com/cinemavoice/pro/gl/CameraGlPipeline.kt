@@ -53,7 +53,7 @@ class CameraGlPipeline(
     var beautyLevel: Float = 0.35f
 
     @Volatile
-    var activeFilter: CinematicFilter = CinematicFilter.ORIGINAL
+    var activeFilter: CinematicFilter = CinematicFilter.IPHONE_PRO
 
     @Volatile
     var isFrontCamera: Boolean = false

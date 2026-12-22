@@ -184,7 +184,7 @@ class ProAudioEngine(
                             var v = vocHpf.process(s)
                             v = vocClarity.process(v)
                             // Smooth vocal leveling for steady 11.2 dB crest factor
-                            v = vocComp.process(v, thresholdDb = -20f, ratio = 3.0f, makeupDb = 4.0f)
+                            v = vocComp.process(v, thresholdDb = -21f, ratio = 3.0f, makeupDb = 7.0f)
                             // Authentic Jon Dattorro Figure-8 Modulated Plate Reverb
                             val p = ReverbPreset.STUDIO_PLATE
                             v = plateReverb.process(

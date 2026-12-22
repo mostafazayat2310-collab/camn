@@ -14,7 +14,7 @@ enum class ReverbPreset(
     val wetMix: Float
 ) {
     // Calibrated directly to user's preferred recording (1000128831.mp4)
-    STUDIO_PLATE("تلاوة استوديو — Dattorro Plate", 0.62f, 0.36f, 0.78f, 0.34f)
+    STUDIO_PLATE("تلاوة استوديو — Dattorro Plate", 0.71f, 0.34f, 0.80f, 0.46f)
 }
 
 data class AudioDspConfig(

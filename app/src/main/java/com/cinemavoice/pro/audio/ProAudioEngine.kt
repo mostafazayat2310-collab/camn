@@ -54,6 +54,7 @@ class ProAudioEngine(
     // Nasheed & Quran Studio DSP chain (Dattorro Figure-8 Plate, matched to 1000128831.mp4!)
     private val vocHpf = BiquadFilter().apply { configureHighPass(SAMPLE_RATE.toFloat(), 65f, 0.707f) }
     private val vocClarity = BiquadFilter().apply { configurePeaking(SAMPLE_RATE.toFloat(), 1550f, 1.9f, 1.1f) }
+    private val vocDeEsser = DeEsserDsp(SAMPLE_RATE.toFloat())
     private val vocComp = BroadcastCompressorDsp(SAMPLE_RATE.toFloat())
     private val plateReverb = DattorroPlateReverb(SAMPLE_RATE.toFloat())
     private val safeLimiter = AuphonicLevelerDsp(SAMPLE_RATE.toFloat())
@@ -184,7 +185,8 @@ class ProAudioEngine(
                             var v = vocHpf.process(s)
                             v = vocClarity.process(v)
                             // Smooth vocal leveling for steady 11.2 dB crest factor
-                            v = vocComp.process(v, thresholdDb = -21f, ratio = 3.0f, makeupDb = 7.0f)
+                            v = vocDeEsser.process(v)
+                            v = vocComp.process(v, thresholdDb = -20f, ratio = 2.8f, makeupDb = 5.2f)
                             // Authentic Jon Dattorro Figure-8 Modulated Plate Reverb
                             val p = ReverbPreset.STUDIO_PLATE
                             v = plateReverb.process(

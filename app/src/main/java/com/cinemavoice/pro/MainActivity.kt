@@ -182,10 +182,21 @@ class MainActivity : AppCompatActivity() {
         val switchBtn = createIconPill("تبديل") {
             glPipeline.isFrontCamera = !glPipeline.isFrontCamera
             cameraController.switchCamera()
+            if (recorder.isRecording) {
+                Toast.makeText(this, "تم تبديل الكاميرا أثناء التسجيل", Toast.LENGTH_SHORT).show()
+            }
         }
-        topBar.addView(spaceW(8))
+        lateinit var portraitBtn: TextView
+        portraitBtn = createIconPill("بورتريه: لا") {
+            glPipeline.portraitEnabled = !glPipeline.portraitEnabled
+            portraitBtn.text = if (glPipeline.portraitEnabled) "بورتريه: نعم" else "بورتريه: لا"
+            portraitBtn.background = roundedBg(if (glPipeline.portraitEnabled) "#0284C7" else "#55000000", 16)
+        }
+        topBar.addView(spaceW(6))
+        topBar.addView(portraitBtn)
+        topBar.addView(spaceW(6))
         topBar.addView(flashBtn)
-        topBar.addView(spaceW(8))
+        topBar.addView(spaceW(6))
         topBar.addView(switchBtn)
 
         root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -414,7 +425,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
 
         updateModeSelection(dspConfig.mode)
-        updateFilterSelection(CinematicFilter.IPHONE_PRO)
+        updateFilterSelection(CinematicFilter.STUDIO_CLEAN)
     }
 
     private fun toggleRecording() {

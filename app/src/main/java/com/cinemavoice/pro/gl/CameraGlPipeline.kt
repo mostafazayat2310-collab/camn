@@ -1,5 +1,6 @@
 package com.cinemavoice.pro.gl
 
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -14,14 +15,15 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
+import com.cinemavoice.pro.camera.PortraitSegmenter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
 /**
- * Persistent OpenGL ES 2.0 pipeline with dual output:
- * 1) Renders center-cropped filtered/beautified preview to the UI SurfaceView
- * 2) Renders the exact same frame with normalized 0-based PTS to MediaCodec's input Surface
+ * Persistent OpenGL ES 2.0 pipeline:
+ * - Supports live Portrait Video background bokeh via ML Kit Selfie Segmentation
+ * - Keeps MediaCodec encoder surface & 0-based PTS intact during mid-recording camera switches
  */
 class CameraGlPipeline(
     private val onCameraSurfaceReady: (SurfaceTexture) -> Unit
@@ -42,18 +44,29 @@ class CameraGlPipeline(
 
     private var program = 0
     private var oesTexId = 0
+    private var maskTexId = 0
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private val texMatrix = FloatArray(16)
 
-    // Normalize video presentation timestamps to start at 0 ns so Audio & Video stay synced
+    private val portraitSegmenter = PortraitSegmenter()
+    private var frameCounter = 0
+
+    // Low-res FBO readback buffer for feeding ML Kit cleanly without stalling UI
+    private var readbackBuf: ByteBuffer? = null
+    private val readbackW = 180
+    private val readbackH = 320
+
     @Volatile
     private var encoderStartPtsNs: Long = -1L
 
     @Volatile
-    var beautyLevel: Float = 0.35f
+    var beautyLevel: Float = 0.28f
 
     @Volatile
-    var activeFilter: CinematicFilter = CinematicFilter.IPHONE_PRO
+    var portraitEnabled: Boolean = false
+
+    @Volatile
+    var activeFilter: CinematicFilter = CinematicFilter.STUDIO_CLEAN
 
     @Volatile
     var isFrontCamera: Boolean = false
@@ -64,6 +77,8 @@ class CameraGlPipeline(
     private var uMirrorXLoc = 0
     private var uCropScaleLoc = 0
     private var uBeautyLoc = 0
+    private var uPortraitEnabledLoc = 0
+    private var uPortraitMaskLoc = 0
     private var uFilterLoc = 0
     private var uTexelSizeLoc = 0
 
@@ -134,6 +149,7 @@ class CameraGlPipeline(
 
     fun release() {
         glHandler.post {
+            portraitSegmenter.release()
             cameraSurfaceTexture?.setOnFrameAvailableListener(null)
             cameraSurfaceTexture?.release()
             cameraSurfaceTexture = null
@@ -210,17 +226,29 @@ class CameraGlPipeline(
         uMirrorXLoc = GLES20.glGetUniformLocation(program, "uMirrorX")
         uCropScaleLoc = GLES20.glGetUniformLocation(program, "uCropScale")
         uBeautyLoc = GLES20.glGetUniformLocation(program, "uBeauty")
+        uPortraitEnabledLoc = GLES20.glGetUniformLocation(program, "uPortraitEnabled")
+        uPortraitMaskLoc = GLES20.glGetUniformLocation(program, "uPortraitMask")
         uFilterLoc = GLES20.glGetUniformLocation(program, "uFilter")
         uTexelSizeLoc = GLES20.glGetUniformLocation(program, "uTexelSize")
 
-        val texIds = IntArray(1)
-        GLES20.glGenTextures(1, texIds, 0)
+        val texIds = IntArray(2)
+        GLES20.glGenTextures(2, texIds, 0)
         oesTexId = texIds[0]
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+        // Portrait segmentation mask texture (default white = all foreground)
+        maskTexId = texIds[1]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val initMask = ByteBuffer.allocateDirect(1).apply { put(0xFF.toByte()); rewind() }
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, 1, 1, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, initMask)
 
         cameraSurfaceTexture = SurfaceTexture(oesTexId).apply {
             setDefaultBufferSize(1920, 1080)
@@ -230,6 +258,37 @@ class CameraGlPipeline(
         EGL14.eglDestroySurface(eglDisplay, pbuf)
     }
 
+    private fun updateMaskTextureIfNeeded() {
+        if (!portraitEnabled) return
+        val buf = portraitSegmenter.latestMaskBuffer ?: return
+        val mw = portraitSegmenter.latestMaskW
+        val mh = portraitSegmenter.latestMaskH
+        if (mw <= 0 || mh <= 0) return
+        buf.rewind()
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, mw, mh, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf)
+    }
+
+    private fun captureFrameForPortrait() {
+        if (!portraitEnabled) return
+        frameCounter++
+        if (frameCounter % 3 != 0) return
+        val buf = readbackBuf ?: ByteBuffer.allocateDirect(readbackW * readbackH * 4)
+            .order(ByteOrder.nativeOrder()).also { readbackBuf = it }
+        buf.rewind()
+        // Render quick clean unblurred pass at tiny resolution for ML Kit
+        drawQuad(readbackW, readbackH, forceDisablePortrait = true)
+        GLES20.glReadPixels(0, 0, readbackW, readbackH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+        buf.rewind()
+        val bmp = Bitmap.createBitmap(readbackW, readbackH, Bitmap.Config.ARGB_8888)
+        bmp.copyPixelsFromBuffer(buf)
+        // Flip vertically because OpenGL origin is bottom-left
+        val m = android.graphics.Matrix().apply { postScale(1f, -1f, readbackW / 2f, readbackH / 2f) }
+        val upright = Bitmap.createBitmap(bmp, 0, 0, readbackW, readbackH, m, false)
+        bmp.recycle()
+        portraitSegmenter.processBitmap(upright)
+    }
+
     private fun renderFrame() {
         val st = cameraSurfaceTexture ?: return
         if (previewSurface == EGL14.EGL_NO_SURFACE) return
@@ -237,12 +296,16 @@ class CameraGlPipeline(
         EGL14.eglMakeCurrent(eglDisplay, previewSurface, previewSurface, eglContext)
         st.updateTexImage()
         st.getTransformMatrix(texMatrix)
-        drawQuad(previewW, previewH)
+
+        captureFrameForPortrait()
+        updateMaskTextureIfNeeded()
+
+        drawQuad(previewW, previewH, forceDisablePortrait = false)
         EGL14.eglSwapBuffers(eglDisplay, previewSurface)
 
         if (encoderSurface != EGL14.EGL_NO_SURFACE) {
             EGL14.eglMakeCurrent(eglDisplay, encoderSurface, encoderSurface, eglContext)
-            drawQuad(encW, encH)
+            drawQuad(encW, encH, forceDisablePortrait = false)
             val nowNs = System.nanoTime()
             if (encoderStartPtsNs < 0L) encoderStartPtsNs = nowNs
             val relPtsNs = (nowNs - encoderStartPtsNs).coerceAtLeast(0L)
@@ -251,13 +314,11 @@ class CameraGlPipeline(
         }
     }
 
-    private fun drawQuad(viewW: Int, viewH: Int) {
+    private fun drawQuad(viewW: Int, viewH: Int, forceDisablePortrait: Boolean) {
         GLES20.glViewport(0, 0, viewW, viewH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        // Compute center-crop scale for portrait 9:16 (1080x1920) camera stream
-        // so faces never stretch or squish on 20:9 tall phone screens.
         val srcAspect = 9f / 16f
         val dstAspect = viewW.toFloat() / viewH.coerceAtLeast(1).toFloat()
         val scaleX = if (dstAspect < srcAspect) srcAspect / dstAspect else 1f
@@ -267,11 +328,16 @@ class CameraGlPipeline(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
 
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTexId)
+        GLES20.glUniform1i(uPortraitMaskLoc, 1)
+
         GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
         GLES20.glUniform1f(uMirrorXLoc, if (isFrontCamera) 1f else 0f)
         GLES20.glUniform2f(uCropScaleLoc, scaleX, scaleY)
-        GLES20.glUniform1f(uBeautyLoc, beautyLevel)
-        GLES20.glUniform1i(uFilterLoc, activeFilter.id)
+        GLES20.glUniform1f(uBeautyLoc, if (forceDisablePortrait) 0f else beautyLevel)
+        GLES20.glUniform1f(uPortraitEnabledLoc, if (portraitEnabled && !forceDisablePortrait) 1f else 0f)
+        GLES20.glUniform1i(uFilterLoc, if (forceDisablePortrait) 3 else activeFilter.id)
         GLES20.glUniform2f(uTexelSizeLoc, 1f / viewW.coerceAtLeast(1), 1f / viewH.coerceAtLeast(1))
 
         GLES20.glEnableVertexAttribArray(aPositionLoc)
